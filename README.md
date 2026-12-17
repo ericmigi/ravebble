@@ -2,6 +2,8 @@
 
 Generative rave visualizations for the Pebble Round 2 (`gabbro`, 260x260 round, 64 colors).
 
+<p align="center"><img src="store/gabbro_disco.gif" width="260" alt="Disco visualization"></p>
+
 ![All visualizations](screenshots/all.png)
 
 ## Visualizations
@@ -65,3 +67,12 @@ pebble install --emulator gabbro
 ```
 
 To install on a watch, turn on the developer connection in the Pebble phone app and run `pebble install --phone <phone ip>`.
+
+## Publishing
+
+The listing assets live in `store/`: the icons, the screenshots (named with the `gabbro_` platform prefix the store requires) and the description. Bump `version` in `package.json` before each new release, then run:
+
+```sh
+pebble login
+pebble publish --release-notes "What changed"
+```
