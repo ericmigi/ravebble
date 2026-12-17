@@ -148,6 +148,8 @@ static uint8_t s_phase;
 static uint8_t s_pulse;
 static uint32_t s_t;
 static uint32_t s_time_fixed;
+static uint32_t s_time_fine;
+static uint32_t s_speed;
 static uint32_t s_last_tick;
 static uint32_t s_frame_ms = FRAME_MS;
 static uint32_t s_drop_until;
@@ -363,18 +365,24 @@ static void update_beat(void) {
   uint64_t position = (uint64_t)elapsed * s_bpm * 256 / 60000;
   uint32_t beat = (uint32_t)(position >> 8);
   s_phase = position & 0xFF;
-  uint32_t remaining = 255 - s_phase;
-  s_pulse = remaining * remaining >> 8;
+  const int attack = 48;
+  if (s_phase < attack) {
+    s_pulse = 255 - s_sin[(uint8_t)(s_phase * 128 / attack + 64)];
+  } else {
+    s_pulse = s_sin[(uint8_t)((s_phase - attack) * 128 / (255 - attack) + 64)];
+  }
   if (beat != s_last_beat) {
     s_last_beat = beat;
     on_beat();
   }
 }
 
+static int32_t motion(uint32_t rate) { return (int32_t)((s_time_fixed * rate) >> 8); }
+
 static int per_frame(int amount) { return amount * (int)s_frame_ms / FRAME_MS; }
 
 static void update_stars(void) {
-  int speed = per_frame(10 + s_pulse / 6 + (is_drop() ? 24 : 0));
+  int speed = per_frame(10 * (int)s_speed / (int)(23 * 16));
   for (int i = 0; i < NUM_STARS; i++) {
     Star* star = &s_stars[i];
     star->z -= speed;
@@ -386,7 +394,7 @@ static void update_stars(void) {
 
 static void update_fire(void) {
   int swirl = ((int)s_sin[(uint8_t)(s_t >> 1)] - 128) >> 6;
-  uint8_t offset = s_t * 3;
+  uint8_t offset = motion(3);
   for (int r = FIRE_ROWS - 1; r >= 2; r--) {
     const uint8_t* below = s_scratch.fire[r - 1];
     const uint8_t* below2 = s_scratch.fire[r - 2];
@@ -402,7 +410,7 @@ static void update_fire(void) {
   }
   int base = 120 + (s_pulse >> 1) + (is_drop() ? 60 : 0);
   for (int a = 0; a < FIRE_ANGLES; a++) {
-    int tongue = s_sin[(uint8_t)(a * 6 + s_t * 4)] >> 2;
+    int tongue = s_sin[(uint8_t)(a * 6 + motion(4))] >> 2;
     int value = base + tongue + (next_random() >> 2);
     s_scratch.fire[0][a] = s_scratch.fire[1][a] = MIN(255, value);
   }
@@ -412,7 +420,7 @@ static void update_spectrum(void) {
   int decay = per_frame(9);
   int fall = per_frame(3);
   for (int i = 0; i < NUM_BARS; i++) {
-    int base = (s_sin[(uint8_t)(i * 37 + s_t * 5)] + s_sin[(uint8_t)(i * 11 - s_t * 7)]) >> 2;
+    int base = (s_sin[(uint8_t)(i * 37 + motion(5))] + s_sin[(uint8_t)(i * 11 - motion(7))]) >> 2;
     int weight = NUM_BARS - i;
     int target = base * (40 + 2 * weight) / 88 + s_pulse * weight / NUM_BARS * 2 / 3;
     target = MIN(255, target);
@@ -430,7 +438,7 @@ static void update_effects(void) {
   }
   for (int i = 0; i < NUM_RINGS; i++) {
     if (s_rings[i].alive) {
-      s_rings[i].r += per_frame(3 + s_pulse / 48);
+      s_rings[i].r += per_frame(4);
       s_rings[i].alive = s_rings[i].r < 190;
     }
   }
@@ -451,11 +459,13 @@ static void tick(void* context) {
   s_frame_ms = elapsed > 100 ? 100 : elapsed;
   s_last_tick = s_now;
   update_beat();
-  uint32_t speed = (23 * s_bpm / 128) * (256 + s_pulse) / 256;
-  if (is_drop()) {
-    speed *= 2;
+  int32_t target = 23 * 16 * s_bpm / 128 * (is_drop() ? 2 : 1);
+  if (s_speed == 0) {
+    s_speed = target;
   }
-  s_time_fixed += s_frame_ms * speed;
+  s_speed += (target - (int32_t)s_speed) * (int32_t)s_frame_ms / 400;
+  s_time_fine += s_frame_ms * s_speed;
+  s_time_fixed = s_time_fine >> 4;
   s_t = s_time_fixed >> 8;
   update_effects();
   layer_mark_dirty(s_canvas);
@@ -706,9 +716,9 @@ static void render_pixels(GContext* ctx, RowRenderer renderer) {
 static void prepare_pixel_frame(void) {
   uint32_t t = s_t;
   s_t1 = t;
-  s_t2 = t * 3 / 2;
-  s_t3 = t / 2;
-  s_t4 = t * 5 / 4;
+  s_t2 = motion(3) >> 1;
+  s_t3 = t >> 1;
+  s_t4 = motion(5) >> 2;
   s_shift = t >> 1;
   if (s_mode == MODE_PLASMA) {
     int frequency = 24 + (s_sin[(uint8_t)(t >> 3)] >> 3);
@@ -716,8 +726,8 @@ static void prepare_pixel_frame(void) {
       s_xterm[x] = s_sin[(uint8_t)((x * frequency >> 3) + s_t1)];
     }
   } else if (s_mode == MODE_MOIRE) {
-    int32_t a1 = t * 90;
-    int32_t a2 = t * 130 + TRIG_MAX_ANGLE / 3;
+    int32_t a1 = motion(90);
+    int32_t a2 = motion(130) + TRIG_MAX_ANGLE / 3;
     int swing = 50 + (s_pulse >> 3);
     s_c1x = CX + cos_lookup(a1) * swing / TRIG_MAX_RATIO;
     s_c1y = CY + sin_lookup(a1 * 2) * swing / TRIG_MAX_RATIO;
@@ -730,8 +740,8 @@ static void prepare_pixel_frame(void) {
     s_sparkle = s_beat_seed + (t >> 2);
   } else if (s_mode == MODE_METABALLS) {
     for (int i = 0; i < NUM_BLOBS; i++) {
-      int32_t a = t * (50 + i * 17) + i * 13000;
-      int32_t b = t * (37 + i * 11) + i * 7000;
+      int32_t a = motion(50 + i * 17) + i * 13000;
+      int32_t b = motion(37 + i * 11) + i * 7000;
       s_blob_x[i] = CX + cos_lookup(a) * 72 / TRIG_MAX_RATIO;
       s_blob_y[i] = CY + sin_lookup(b) * 72 / TRIG_MAX_RATIO;
       int radius = 22 + (s_sin[(uint8_t)(t + i * 50)] >> 4) + (s_pulse >> 4);
@@ -739,8 +749,8 @@ static void prepare_pixel_frame(void) {
     }
   } else if (s_mode == MODE_VORONOI) {
     for (int i = 0; i < NUM_SEEDS; i++) {
-      int32_t a = t * (20 + i * 7) + i * 6553;
-      int32_t b = t * (27 + i * 5) + i * 4100;
+      int32_t a = motion(20 + i * 7) + i * 6553;
+      int32_t b = motion(27 + i * 5) + i * 4100;
       int reach = 25 + (i * 23) % 90;
       s_seed_x[i] = CX + cos_lookup(a) * reach / TRIG_MAX_RATIO;
       s_seed_y[i] = CY + sin_lookup(b) * reach / TRIG_MAX_RATIO;
@@ -866,7 +876,7 @@ static void draw_lasers(GContext* ctx) {
   }
   for (int o = 0; o < 3; o++) {
     int32_t base = o == 2 ? TRIG_MAX_ANGLE / 4 : TRIG_MAX_ANGLE * 3 / 4;
-    int32_t sweep = sin_lookup(s_t * 60 * (o + 1) + o * 9000) * (TRIG_MAX_ANGLE / 7) / TRIG_MAX_RATIO;
+    int32_t sweep = sin_lookup(motion(60 * (o + 1)) + o * 9000) * (TRIG_MAX_ANGLE / 7) / TRIG_MAX_RATIO;
     for (int b = 0; b < beams; b++) {
       int32_t angle = base + sweep + (b - beams / 2) * fan;
       frame_line(origins[o], polar(origins[o], angle, 300), width, s_bright[(uint8_t)(o * 85 + b * 14 + s_t)], -1);
@@ -887,7 +897,7 @@ static GPoint project_star(const Star* star, int z, int32_t c, int32_t s) {
 
 static void draw_warp(GContext* ctx) {
   fill_black(ctx);
-  int32_t twist = sin_lookup(s_t * 20) * (TRIG_MAX_ANGLE / 16) / TRIG_MAX_RATIO;
+  int32_t twist = sin_lookup(motion(20)) * (TRIG_MAX_ANGLE / 16) / TRIG_MAX_RATIO;
   int32_t c = cos_lookup(twist);
   int32_t s = sin_lookup(twist);
   int tail = 60 + s_pulse / 2 + (is_drop() ? 160 : 0);
@@ -933,12 +943,12 @@ static void draw_rings(GContext* ctx) {
   int radius = 55 + (s_pulse >> 3);
   graphics_context_set_stroke_width(ctx, 3);
   graphics_context_set_stroke_color(ctx, bright_color(s_t));
-  draw_polygon(ctx, 3, radius, s_t * 150);
+  draw_polygon(ctx, 3, radius, motion(150));
   graphics_context_set_stroke_color(ctx, bright_color(s_t + 128));
-  draw_polygon(ctx, 3, radius, -(int32_t)s_t * 150 + TRIG_MAX_ANGLE / 2);
+  draw_polygon(ctx, 3, radius, -motion(150) + TRIG_MAX_ANGLE / 2);
   graphics_context_set_stroke_width(ctx, 1);
   graphics_context_set_stroke_color(ctx, bright_color(s_t + 64));
-  draw_polygon(ctx, 6, radius / 2 + 10, s_t * 300);
+  draw_polygon(ctx, 6, radius / 2 + 10, motion(300));
 
   const int dots = 24;
   int lead = (s_last_beat * 8 + s_phase / 32) % dots;
@@ -958,7 +968,7 @@ static void draw_disco(GContext* ctx) {
   render_pixels(ctx, disco_row);
   const int spots = 20;
   for (int i = 0; i < spots; i++) {
-    int32_t angle = -(int32_t)s_t * 60 + i * TRIG_MAX_ANGLE / spots + (i & 1) * 1000;
+    int32_t angle = -motion(60) + i * TRIG_MAX_ANGLE / spots + (i & 1) * 1000;
     int distance = 100 + (i * 37) % 28;
     graphics_context_set_fill_color(ctx, bright_color(i * 13 + s_shift));
     graphics_fill_circle(ctx, polar(center, angle, distance), 2 + ((i + s_last_beat) & 1) + (s_pulse >> 7));
@@ -992,17 +1002,18 @@ static void draw_tesseract(GContext* ctx) {
   fill_black(ctx);
   GPoint points[16];
   int32_t depth[16];
-  int scale = 46 + (s_pulse >> 4) + (is_drop() ? 10 : 0);
+  int normal_speed = 23 * 16 * s_bpm / 128;
+  int scale = 46 + MAX(0, (int)s_speed - normal_speed) * 10 / normal_speed;
   for (int v = 0; v < 16; v++) {
     int32_t x = (v & 1) ? 1024 : -1024;
     int32_t y = (v & 2) ? 1024 : -1024;
     int32_t z = (v & 4) ? 1024 : -1024;
     int32_t w = (v & 8) ? 1024 : -1024;
-    rotate_pair(&x, &w, s_t * 70);
-    rotate_pair(&y, &w, s_t * 45);
-    rotate_pair(&z, &w, s_t * 25);
-    rotate_pair(&x, &z, s_t * 33);
-    rotate_pair(&y, &z, s_t * 21);
+    rotate_pair(&x, &w, motion(70));
+    rotate_pair(&y, &w, motion(45));
+    rotate_pair(&z, &w, motion(25));
+    rotate_pair(&x, &z, motion(33));
+    rotate_pair(&y, &z, motion(21));
     int32_t hyper = (4096 << 10) / (4096 - w);
     x = x * hyper >> 10;
     y = y * hyper >> 10;
@@ -1023,7 +1034,7 @@ static void draw_tesseract(GContext* ctx) {
         }
         int index = MIN(255, MAX(0, ((depth[a] + depth[b]) / 2 + 2048) >> 4));
         if (pass == 0) {
-          frame_line(points[a], points[b], 7, 0, 30 + index / 4);
+          frame_line(points[a], points[b], 7, 0, 30 + index / 4 + (s_pulse >> 2));
         } else {
           frame_line(points[a], points[b], index > 160 ? 3 : 2, s_bright[(uint8_t)(index + s_shift)], -1);
         }
