@@ -4,6 +4,7 @@
 #define H PBL_DISPLAY_HEIGHT
 #define CX (W / 2)
 #define CY (H / 2)
+#define RADIUS (CX < CY ? CX : CY)
 #define QW (CX + 1)
 #define QH (CY + 1)
 #define ABS(v) ((v) < 0 ? -(v) : (v))
@@ -867,7 +868,9 @@ static void fill_black(GContext* ctx) {
 
 static void draw_lasers(GContext* ctx) {
   fill_black(ctx);
-  const GPoint origins[] = {GPoint(CX - 75, CY + 90), GPoint(CX + 75, CY + 90), GPoint(CX, CY - 115)};
+  const GPoint origins[] = {PBL_IF_ROUND_ELSE(GPoint(CX - 75, CY + 90), GPoint(CX - 70, H - 14)),
+                            PBL_IF_ROUND_ELSE(GPoint(CX + 75, CY + 90), GPoint(CX + 70, H - 14)),
+                            PBL_IF_ROUND_ELSE(GPoint(CX, CY - 115), GPoint(CX, 12))};
   const int beams = 5;
   int32_t fan = TRIG_MAX_ANGLE / 28 + (s_pulse * TRIG_MAX_ANGLE / 6000);
   int width = 1 + (s_pulse >> 6) + (is_drop() ? 2 : 0);
@@ -957,7 +960,7 @@ static void draw_rings(GContext* ctx) {
     if (distance > 4) {
       continue;
     }
-    GPoint point = polar(GPoint(CX, CY), i * TRIG_MAX_ANGLE / dots - TRIG_MAX_ANGLE / 4, 116);
+    GPoint point = polar(GPoint(CX, CY), i * TRIG_MAX_ANGLE / dots - TRIG_MAX_ANGLE / 4, RADIUS * 116 / 130);
     graphics_context_set_fill_color(ctx, distance == 0 ? GColorWhite : bright_color(s_t + i * 10));
     graphics_fill_circle(ctx, point, 6 - distance);
   }
@@ -1051,8 +1054,8 @@ static void draw_tesseract(GContext* ctx) {
 static void draw_spectrum(GContext* ctx) {
   fill_black(ctx);
   const GPoint center = GPoint(CX, CY);
-  int inner = 42 + (s_pulse >> 4);
-  const int reach = 78;
+  int inner = (42 + (s_pulse >> 4)) * RADIUS / 130;
+  const int reach = 78 * RADIUS / 130;
   graphics_context_set_fill_color(ctx, glow_color(60 + s_pulse / 3));
   graphics_fill_circle(ctx, center, inner - 8);
   graphics_context_set_stroke_width(ctx, 2);

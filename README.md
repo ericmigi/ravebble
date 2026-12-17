@@ -1,6 +1,6 @@
 # Ravebble
 
-Generative rave visualizations for the Pebble Round 2 (`gabbro`, 260x260 round, 64 colors).
+Generative rave visualizations for the Pebble Round 2 (`gabbro`, 260x260 round) and the Pebble Time 2 (`emery`, 200x228 rectangular).
 
 <p align="center"><img src="store/gabbro_disco.gif" width="260" alt="Disco visualization"></p>
 
@@ -8,7 +8,7 @@ Generative rave visualizations for the Pebble Round 2 (`gabbro`, 260x260 round, 
 
 ## Visualizations
 
-Thirteen visualizations, all driven by a beat clock (128 BPM by default), each rendering at 30 fps on the watch:
+Thirteen visualizations, all driven by a beat clock (128 BPM by default), each rendering at 30 fps on the Pebble Round 2:
 
 | Screenshot                                          | Name      | What it is                                                            |
 | --------------------------------------------------- | --------- | --------------------------------------------------------------------- |
@@ -64,13 +64,14 @@ uv tool install pebble-tool --python 3.13
 pebble sdk install latest
 pebble build
 pebble install --emulator gabbro
+pebble install --emulator emery
 ```
 
 To install on a watch, turn on the developer connection in the Pebble phone app and run `pebble install --phone <phone ip>`.
 
 ## Publishing
 
-The listing assets live in `store/`: the icons, the screenshots (named with the `gabbro_` platform prefix the store requires) and the description. Bump `version` in `package.json` before each new release, then run:
+The listing assets live in `store/`: the icons, the screenshots (named with the `gabbro_` or `emery_` platform prefix the store requires) and the description. Bump `version` in `package.json` before each new release, then run:
 
 ```sh
 pebble login

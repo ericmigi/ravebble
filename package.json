@@ -1,7 +1,7 @@
 {
   "name": "ravebble",
   "author": "spydon",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "keywords": ["pebble-app"],
   "private": true,
   "dependencies": {},
@@ -10,7 +10,7 @@
     "uuid": "f195f484-6c2c-4700-b48a-c179abf6a27b",
     "sdkVersion": "3",
     "enableMultiJS": false,
-    "targetPlatforms": ["gabbro"],
+    "targetPlatforms": ["emery", "gabbro"],
     "watchapp": {
       "watchface": false
     },
