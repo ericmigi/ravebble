@@ -21,8 +21,7 @@
 #define MAX_TAPS 5
 #define OVERLAY_MS 1500
 #define DROP_BEATS 8
-#define AUTO_MODE_BEATS 32
-#define AUTO_PALETTE_BEATS 16
+#define AUTO_INTERVAL_MS 15000
 
 #define BALL_RADIUS 92
 #define BALL_SIZE (BALL_RADIUS + 1)
@@ -137,6 +136,7 @@ static Ring s_rings[NUM_RINGS];
 static int s_mode;
 static int s_palette;
 static bool s_auto = true;
+static uint32_t s_auto_since;
 static uint16_t s_bpm = 128;
 
 static time_t s_start_s;
@@ -336,6 +336,7 @@ static void enter_mode(void) {
 
 static void set_mode(int mode) {
   s_mode = (mode + MODE_COUNT) % MODE_COUNT;
+  s_auto_since = s_now;
   enter_mode();
   show_overlay(MODE_NAMES[s_mode]);
 }
@@ -353,10 +354,9 @@ static void on_beat(void) {
   if (!s_auto) {
     return;
   }
-  if (s_beats_total % AUTO_MODE_BEATS == 0) {
-    set_mode(s_mode + 1);
-  } else if (s_beats_total % AUTO_PALETTE_BEATS == 0) {
+  if (s_now - s_auto_since >= AUTO_INTERVAL_MS) {
     set_palette(s_palette + 1);
+    set_mode(s_mode + 1);
   }
 }
 
@@ -1211,6 +1211,7 @@ static void select_click(ClickRecognizerRef recognizer, void* context) {
 
 static void select_long_click(ClickRecognizerRef recognizer, void* context) {
   s_auto = !s_auto;
+  s_auto_since = s_now;
   show_overlay(s_auto ? "AUTO ON" : "AUTO OFF");
 }
 

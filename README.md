@@ -51,7 +51,7 @@ Flick or shake your wrist to trigger a **drop**: 8 beats of strobe, double speed
 
 ### Auto mode
 
-Auto mode is on by default. It switches to the next visualization every 32 beats and to the next palette every 16 beats. Hold Select to turn it off and stay on the visualization you like. Up, Down and Select still work while auto mode is on.
+Auto mode is on by default. Every 15 seconds it switches to the next visualization and palette, on the first beat after the 15 seconds are up. Changing the visualization yourself restarts the 15 seconds. Hold Select to turn it off and stay on the visualization you like. Up, Down and Select still work while auto mode is on.
 
 ### Settings
 
