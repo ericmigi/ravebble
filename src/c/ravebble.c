@@ -7,6 +7,12 @@
 #define QW (CX + 1)
 #define QH (CY + 1)
 #define ABS(v) ((v) < 0 ? -(v) : (v))
+#ifndef MIN
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
+#ifndef MAX
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#endif
 
 #define FRAME_MS 33
 #define NUM_STARS 90
@@ -18,14 +24,39 @@
 #define AUTO_MODE_BEATS 32
 #define AUTO_PALETTE_BEATS 16
 
+#define BALL_RADIUS 92
+#define BALL_SIZE (BALL_RADIUS + 1)
+#define FIRE_ROWS 64
+#define FIRE_ANGLES 256
+#define NUM_BLOBS 5
+#define NUM_SEEDS 10
+#define NUM_BARS 24
+
 #define PERSIST_MODE 1
 #define PERSIST_PALETTE 2
 #define PERSIST_BPM 3
 #define PERSIST_AUTO 4
 
-enum { MODE_PLASMA, MODE_TUNNEL, MODE_KALEIDO, MODE_MOIRE, MODE_LASERS, MODE_WARP, MODE_RINGS, MODE_COUNT };
+enum {
+  MODE_PLASMA,
+  MODE_TUNNEL,
+  MODE_DISCO,
+  MODE_KALEIDO,
+  MODE_INFERNO,
+  MODE_MOIRE,
+  MODE_METABALLS,
+  MODE_LASERS,
+  MODE_VORONOI,
+  MODE_WARP,
+  MODE_TESSERACT,
+  MODE_RINGS,
+  MODE_SPECTRUM,
+  MODE_COUNT
+};
 
-static const char* const MODE_NAMES[MODE_COUNT] = {"PLASMA", "TUNNEL", "KALEIDO", "MOIRE", "LASERS", "WARP", "RINGS"};
+static const char* const MODE_NAMES[MODE_COUNT] = {"PLASMA",    "TUNNEL",    "DISCO",   "KALEIDO", "INFERNO",
+                                                   "MOIRE",     "METABALLS", "LASERS",  "VORONOI", "WARP",
+                                                   "TESSERACT", "RINGS",     "SPECTRUM"};
 
 typedef struct {
   uint8_t r, g, b;
@@ -74,7 +105,30 @@ static uint8_t s_qang[QH][QW];
 static uint8_t s_depth[256];
 static uint8_t s_dither[16][256];
 static uint8_t s_bright[256];
+static uint8_t s_glow[16][256];
 static uint8_t s_xterm[W];
+static uint8_t s_line[W / 2 + 1];
+static uint8_t s_cool[256];
+static uint8_t s_blob_map[256];
+
+static union {
+  struct {
+    uint8_t lon[BALL_SIZE][BALL_SIZE];
+    uint8_t lat[BALL_SIZE][BALL_SIZE];
+    uint8_t shade[BALL_SIZE][BALL_SIZE];
+  } disco;
+  uint8_t fire[FIRE_ROWS][FIRE_ANGLES];
+} s_scratch;
+
+static int s_blob_x[NUM_BLOBS], s_blob_y[NUM_BLOBS];
+static uint32_t s_blob_strength[NUM_BLOBS];
+static int s_seed_x[NUM_SEEDS], s_seed_y[NUM_SEEDS];
+static uint16_t s_seed_gap[NUM_SEEDS][NUM_SEEDS];
+static uint8_t s_lit_seed;
+static uint8_t s_beat_seed;
+static uint8_t s_bars[NUM_BARS];
+static uint8_t s_peaks[NUM_BARS];
+static uint32_t s_random = 0x9E3779B9;
 
 static Star s_stars[NUM_STARS];
 static Wave s_waves[NUM_WAVES];
@@ -116,6 +170,13 @@ static bool is_drop(void) { return s_now < s_drop_until; }
 
 static GColor bright_color(uint8_t index) { return (GColor){.argb = s_bright[index]}; }
 
+static GColor glow_color(uint8_t index) { return (GColor){.argb = s_glow[1][index]}; }
+
+static uint8_t next_random(void) {
+  s_random = s_random * 1664525u + 1013904223u;
+  return s_random >> 24;
+}
+
 static void show_overlay(const char* text) {
   strncpy(s_overlay_text, text, sizeof(s_overlay_text) - 1);
   s_overlay_text[sizeof(s_overlay_text) - 1] = '\0';
@@ -149,25 +210,68 @@ static uint8_t pack_color(int r, int g, int b, int threshold) {
   return 0xC0 | (quantize(r, threshold) << 4) | (quantize(g, threshold) << 2) | quantize(b, threshold);
 }
 
-static void build_palette(void) {
+static Rgb mix(Rgb from, Rgb to, int fraction) {
+  return (Rgb){from.r + (to.r - from.r) * fraction / 256, from.g + (to.g - from.g) * fraction / 256,
+               from.b + (to.b - from.b) * fraction / 256};
+}
+
+static Rgb palette_rgb(int index) {
   const Palette* palette = &PALETTES[s_palette];
+  int position = (index & 0xFF) * palette->count;
+  int segment = position >> 8;
+  return mix(palette->stops[segment], palette->stops[(segment + 1) % palette->count], position & 0xFF);
+}
+
+static Rgb brighten(Rgb color) {
+  int peak = MAX(color.r, MAX(color.g, color.b));
+  if (peak < 40) {
+    return (Rgb){255, 255, 255};
+  }
+  return (Rgb){color.r * 255 / peak, color.g * 255 / peak, color.b * 255 / peak};
+}
+
+static Rgb glow_rgb(int index, Rgb low, Rgb high) {
+  const Rgb black = {0, 0, 0};
+  const Rgb white = {255, 255, 255};
+  if (index < 100) {
+    return mix(black, low, index * 256 / 100);
+  }
+  if (index < 190) {
+    return mix(low, high, (index - 100) * 256 / 90);
+  }
+  return mix(high, white, (index - 190) * 256 / 66);
+}
+
+static void build_palette(void) {
+  Rgb low = brighten(palette_rgb(48));
+  Rgb high = brighten(palette_rgb(176));
   for (int i = 0; i < 256; i++) {
-    int position = i * palette->count;
-    int segment = position >> 8;
-    int fraction = position & 0xFF;
-    Rgb from = palette->stops[segment];
-    Rgb to = palette->stops[(segment + 1) % palette->count];
-    int r = from.r + (to.r - from.r) * fraction / 256;
-    int g = from.g + (to.g - from.g) * fraction / 256;
-    int b = from.b + (to.b - from.b) * fraction / 256;
+    Rgb color = palette_rgb(i);
+    Rgb glow = glow_rgb(i, low, high);
     for (int d = 0; d < 16; d++) {
-      s_dither[d][i] = pack_color(r, g, b, BAYER[d] * 16 + 8);
+      int threshold = BAYER[d] * 16 + 8;
+      s_dither[d][i] = pack_color(color.r, color.g, color.b, threshold);
+      s_glow[d][i] = pack_color(glow.r, glow.g, glow.b, threshold);
     }
-    int peak = r > g ? (r > b ? r : b) : (g > b ? g : b);
-    if (peak < 40) {
-      s_bright[i] = GColorWhiteARGB8;
-    } else {
-      s_bright[i] = pack_color(r * 255 / peak, g * 255 / peak, b * 255 / peak, 128);
+    Rgb bright = brighten(color);
+    s_bright[i] = pack_color(bright.r, bright.g, bright.b, 128);
+  }
+}
+
+static void build_disco(void) {
+  const int radius_squared = BALL_RADIUS * BALL_RADIUS;
+  for (int y = 0; y < BALL_SIZE; y++) {
+    int latitude = atan2_lookup(y, isqrt(MAX(0, radius_squared - y * y))) >> 8;
+    for (int x = 0; x < BALL_SIZE; x++) {
+      int distance_squared = x * x + y * y;
+      if (distance_squared >= radius_squared) {
+        s_scratch.disco.shade[y][x] = 0;
+        continue;
+      }
+      int z = isqrt(radius_squared - distance_squared);
+      s_scratch.disco.shade[y][x] = 40 + z * 215 / BALL_RADIUS;
+      s_scratch.disco.lon[y][x] = atan2_lookup(x, z) >> 8;
+      s_scratch.disco.lat[y][x] = latitude;
     }
   }
 }
@@ -182,6 +286,16 @@ static void build_tables(void) {
       uint32_t radius = isqrt(x * x + y * y);
       s_qrad[y][x] = radius > 255 ? 255 : radius;
       s_qang[y][x] = atan2_lookup(y, x) >> 8;
+    }
+  }
+  for (int i = 0; i < 256; i++) {
+    s_cool[i] = rand() % 13;
+    if (i < 130) {
+      s_blob_map[i] = i * i / 171;
+    } else if (i < 150) {
+      s_blob_map[i] = 255;
+    } else {
+      s_blob_map[i] = 120 + ((i >> 2) & 15) * 4;
     }
   }
 }
@@ -210,8 +324,17 @@ static void spawn_ring(void) {
   }
 }
 
+static void enter_mode(void) {
+  if (s_mode == MODE_DISCO) {
+    build_disco();
+  } else if (s_mode == MODE_INFERNO) {
+    memset(s_scratch.fire, 0, sizeof(s_scratch.fire));
+  }
+}
+
 static void set_mode(int mode) {
   s_mode = (mode + MODE_COUNT) % MODE_COUNT;
+  enter_mode();
   show_overlay(MODE_NAMES[s_mode]);
 }
 
@@ -223,6 +346,8 @@ static void set_palette(int palette) {
 static void on_beat(void) {
   s_beats_total++;
   spawn_ring();
+  s_lit_seed = next_random() % NUM_SEEDS;
+  s_beat_seed = next_random();
   if (!s_auto) {
     return;
   }
@@ -259,6 +384,43 @@ static void update_stars(void) {
   }
 }
 
+static void update_fire(void) {
+  int swirl = ((int)s_sin[(uint8_t)(s_t >> 1)] - 128) >> 6;
+  uint8_t offset = s_t * 3;
+  for (int r = FIRE_ROWS - 1; r >= 2; r--) {
+    const uint8_t* below = s_scratch.fire[r - 1];
+    const uint8_t* below2 = s_scratch.fire[r - 2];
+    uint8_t* out = s_scratch.fire[r];
+    uint8_t noise = r * 29 + offset;
+    for (int a = 0; a < FIRE_ANGLES; a++) {
+      int source = (a + swirl) & (FIRE_ANGLES - 1);
+      int sum = below[(source - 1) & (FIRE_ANGLES - 1)] + below[source] + below[(source + 1) & (FIRE_ANGLES - 1)] +
+                below2[source];
+      int value = (sum >> 2) - s_cool[(uint8_t)(noise + a)];
+      out[a] = value < 0 ? 0 : value;
+    }
+  }
+  int base = 120 + (s_pulse >> 1) + (is_drop() ? 60 : 0);
+  for (int a = 0; a < FIRE_ANGLES; a++) {
+    int tongue = s_sin[(uint8_t)(a * 6 + s_t * 4)] >> 2;
+    int value = base + tongue + (next_random() >> 2);
+    s_scratch.fire[0][a] = s_scratch.fire[1][a] = MIN(255, value);
+  }
+}
+
+static void update_spectrum(void) {
+  int decay = per_frame(9);
+  int fall = per_frame(3);
+  for (int i = 0; i < NUM_BARS; i++) {
+    int base = (s_sin[(uint8_t)(i * 37 + s_t * 5)] + s_sin[(uint8_t)(i * 11 - s_t * 7)]) >> 2;
+    int weight = NUM_BARS - i;
+    int target = base * (40 + 2 * weight) / 88 + s_pulse * weight / NUM_BARS * 2 / 3;
+    target = MIN(255, target);
+    s_bars[i] = target > s_bars[i] ? target : MAX(target, s_bars[i] - decay);
+    s_peaks[i] = s_bars[i] > s_peaks[i] ? s_bars[i] : MAX(s_bars[i], s_peaks[i] - fall);
+  }
+}
+
 static void update_effects(void) {
   for (int i = 0; i < NUM_WAVES; i++) {
     if (s_waves[i].alive) {
@@ -274,10 +436,16 @@ static void update_effects(void) {
   }
   if (s_mode == MODE_WARP) {
     update_stars();
+  } else if (s_mode == MODE_INFERNO) {
+    update_fire();
+    update_fire();
+  } else if (s_mode == MODE_SPECTRUM) {
+    update_spectrum();
   }
 }
 
 static void tick(void* context) {
+  s_timer = app_timer_register(FRAME_MS, tick, NULL);
   s_now = now_ms();
   uint32_t elapsed = s_now - s_last_tick;
   s_frame_ms = elapsed > 100 ? 100 : elapsed;
@@ -291,10 +459,10 @@ static void tick(void* context) {
   s_t = s_time_fixed >> 8;
   update_effects();
   layer_mark_dirty(s_canvas);
-  s_timer = app_timer_register(FRAME_MS, tick, NULL);
 }
 
 typedef void (*RowRenderer)(uint8_t* row, int y, int x0, int x1);
+typedef void (*HalfSampler)(uint8_t* out, int y, int column0, int column1);
 
 static uint8_t s_shift;
 static uint8_t s_t1, s_t2, s_t3, s_t4;
@@ -378,6 +546,150 @@ static void moire_row(uint8_t* row, int y, int x0, int x1) {
   }
 }
 
+static uint8_t s_disco_rotation;
+static uint8_t s_sparkle;
+
+static uint8_t s_ray_rotation;
+static uint8_t s_ray_level;
+
+static void disco_row(uint8_t* row, int y, int x0, int x1) {
+  int dy = y - CY;
+  int ay = ABS(dy);
+  bool ball_row = ay < BALL_RADIUS;
+  const uint8_t* glow = s_glow[(y & 3) * 4];
+  const uint8_t* angle = s_qang[ay];
+  const uint8_t* shade_row = s_scratch.disco.shade[MIN(ay, BALL_RADIUS)];
+  const uint8_t* lon_row = s_scratch.disco.lon[MIN(ay, BALL_RADIUS)];
+  const uint8_t* lat_row = s_scratch.disco.lat[MIN(ay, BALL_RADIUS)];
+  const uint8_t* highlight_row = s_qrad[ball_row ? ABS(dy + 34) : 0];
+  for (int x = x0; x <= x1; x++) {
+    int dx = x - CX;
+    int ax = ABS(dx);
+    int shade = ball_row && ax < BALL_SIZE ? shade_row[ax] : 0;
+    if (!shade) {
+      uint8_t a = full_angle(dx, dy, angle[ax]) + s_ray_rotation;
+      row[x] = (a & 31) < 11 ? glow[(x & 3) * 256 + s_ray_level + ((a >> 5) & 1) * 30] : GColorBlackARGB8;
+      continue;
+    }
+    int lon = dx < 0 ? -lon_row[ax] : lon_row[ax];
+    int lat = dy < 0 ? -lat_row[ax] : lat_row[ax];
+    uint8_t u = lon + s_disco_rotation;
+    uint8_t v = lat + 64;
+    int level;
+    if ((u & 7) == 0 || (v & 7) == 0) {
+      level = shade >> 3;
+    } else {
+      uint32_t tile = (u >> 3) | ((v >> 3) << 5);
+      uint8_t hash = (tile * 2654435761u) >> 24;
+      level = (shade * (96 + (hash & 127))) >> 8;
+      int highlight = highlight_row[ABS(dx + 34)];
+      if (highlight < 36) {
+        level += (36 - highlight) * 5;
+      }
+      if ((uint8_t)(hash + s_sparkle) < 6) {
+        level = 255;
+      }
+      level = MIN(255, level);
+    }
+    row[x] = glow[(x & 3) * 256 + level];
+  }
+}
+
+static void inferno_row(uint8_t* row, int y, int x0, int x1) {
+  const uint8_t* glow = s_glow[(y & 3) * 4];
+  int dy = y - CY;
+  const uint8_t* radius = s_qrad[ABS(dy)];
+  const uint8_t* angle = s_qang[ABS(dy)];
+  for (int x = x0; x <= x1; x++) {
+    int dx = x - CX;
+    int ax = ABS(dx);
+    int ring = MIN(FIRE_ROWS - 1, radius[ax] >> 1);
+    uint8_t heat = s_scratch.fire[ring][full_angle(dx, dy, angle[ax])];
+    row[x] = glow[(x & 3) * 256 + heat];
+  }
+}
+
+static void metaball_sampler(uint8_t* out, int y, int column0, int column1) {
+  int dy_squared[NUM_BLOBS];
+  for (int i = 0; i < NUM_BLOBS; i++) {
+    int dy = y - s_blob_y[i];
+    dy_squared[i] = dy * dy + 48;
+  }
+  for (int column = column0; column <= column1; column++) {
+    int x = column * 2 + 1;
+    uint32_t field = 0;
+    for (int i = 0; i < NUM_BLOBS; i++) {
+      int dx = x - s_blob_x[i];
+      field += s_blob_strength[i] / (uint32_t)(dx * dx + dy_squared[i]);
+    }
+    out[column] = s_blob_map[MIN(255, field)];
+  }
+}
+
+static void voronoi_sampler(uint8_t* out, int y, int column0, int column1) {
+  int dy_squared[NUM_SEEDS];
+  for (int i = 0; i < NUM_SEEDS; i++) {
+    int dy = y - s_seed_y[i];
+    dy_squared[i] = dy * dy;
+  }
+  for (int column = column0; column <= column1; column++) {
+    int x = column * 2 + 1;
+    int nearest = INT32_MAX;
+    int second = INT32_MAX;
+    int nearest_index = 0;
+    int second_index = 1;
+    for (int i = 0; i < NUM_SEEDS; i++) {
+      int dx = x - s_seed_x[i];
+      int distance = dx * dx + dy_squared[i];
+      if (distance < nearest) {
+        second = nearest;
+        second_index = nearest_index;
+        nearest = distance;
+        nearest_index = i;
+      } else if (distance < second) {
+        second = distance;
+        second_index = i;
+      }
+    }
+    int edge = (second - nearest) / s_seed_gap[nearest_index][second_index];
+    int level;
+    if (edge < 1) {
+      level = 255;
+    } else if (edge < 5) {
+      level = 210 - edge * 25;
+    } else {
+      level = MAX(12, 130 - edge * 3);
+    }
+    if (nearest_index == s_lit_seed) {
+      level = MIN(255, level + 40 + (s_pulse >> 1));
+    }
+    out[column] = level;
+  }
+}
+
+static void write_half_row(GBitmapDataRowInfo info, int y) {
+  const uint8_t* glow = s_glow[(y & 3) * 4];
+  for (int x = info.min_x; x <= info.max_x; x++) {
+    info.data[x] = glow[(x & 3) * 256 + s_line[x >> 1]];
+  }
+}
+
+static void render_half(GContext* ctx, HalfSampler sampler) {
+  GBitmap* framebuffer = graphics_capture_frame_buffer(ctx);
+  if (!framebuffer) {
+    return;
+  }
+  int height = gbitmap_get_bounds(framebuffer).size.h;
+  for (int y = 0; y + 1 < height; y += 2) {
+    GBitmapDataRowInfo top = gbitmap_get_data_row_info(framebuffer, y);
+    GBitmapDataRowInfo bottom = gbitmap_get_data_row_info(framebuffer, y + 1);
+    sampler(s_line, y + 1, MIN(top.min_x, bottom.min_x) >> 1, MAX(top.max_x, bottom.max_x) >> 1);
+    write_half_row(top, y);
+    write_half_row(bottom, y + 1);
+  }
+  graphics_release_frame_buffer(ctx, framebuffer);
+}
+
 static void render_pixels(GContext* ctx, RowRenderer renderer) {
   GBitmap* framebuffer = graphics_capture_frame_buffer(ctx);
   if (!framebuffer) {
@@ -411,12 +723,131 @@ static void prepare_pixel_frame(void) {
     s_c1y = CY + sin_lookup(a1 * 2) * swing / TRIG_MAX_RATIO;
     s_c2x = CX + cos_lookup(-a2) * swing / TRIG_MAX_RATIO;
     s_c2y = CY + sin_lookup(a2) * swing / TRIG_MAX_RATIO;
+  } else if (s_mode == MODE_DISCO) {
+    s_disco_rotation = t >> 1;
+    s_ray_rotation = t / 3;
+    s_ray_level = 45 + (s_pulse >> 3);
+    s_sparkle = s_beat_seed + (t >> 2);
+  } else if (s_mode == MODE_METABALLS) {
+    for (int i = 0; i < NUM_BLOBS; i++) {
+      int32_t a = t * (50 + i * 17) + i * 13000;
+      int32_t b = t * (37 + i * 11) + i * 7000;
+      s_blob_x[i] = CX + cos_lookup(a) * 72 / TRIG_MAX_RATIO;
+      s_blob_y[i] = CY + sin_lookup(b) * 72 / TRIG_MAX_RATIO;
+      int radius = 22 + (s_sin[(uint8_t)(t + i * 50)] >> 4) + (s_pulse >> 4);
+      s_blob_strength[i] = radius * radius * 150;
+    }
+  } else if (s_mode == MODE_VORONOI) {
+    for (int i = 0; i < NUM_SEEDS; i++) {
+      int32_t a = t * (20 + i * 7) + i * 6553;
+      int32_t b = t * (27 + i * 5) + i * 4100;
+      int reach = 25 + (i * 23) % 90;
+      s_seed_x[i] = CX + cos_lookup(a) * reach / TRIG_MAX_RATIO;
+      s_seed_y[i] = CY + sin_lookup(b) * reach / TRIG_MAX_RATIO;
+    }
+    for (int i = 0; i < NUM_SEEDS; i++) {
+      for (int j = i + 1; j < NUM_SEEDS; j++) {
+        int dx = s_seed_x[i] - s_seed_x[j];
+        int dy = s_seed_y[i] - s_seed_y[j];
+        uint16_t gap = MAX(1, 2 * isqrt(dx * dx + dy * dy));
+        s_seed_gap[i][j] = s_seed_gap[j][i] = gap;
+      }
+    }
   }
 }
 
 static GPoint polar(GPoint origin, int32_t angle, int length) {
   return GPoint(origin.x + cos_lookup(angle) * length / TRIG_MAX_RATIO,
                 origin.y + sin_lookup(angle) * length / TRIG_MAX_RATIO);
+}
+
+static void draw_thick_line(GContext* ctx, GPoint a, GPoint b, int width) {
+  graphics_context_set_stroke_width(ctx, 1);
+  bool steep = ABS(b.y - a.y) > ABS(b.x - a.x);
+  for (int offset = -(width / 2); offset < width - width / 2; offset++) {
+    int ox = steep ? offset : 0;
+    int oy = steep ? 0 : offset;
+    graphics_draw_line(ctx, GPoint(a.x + ox, a.y + oy), GPoint(b.x + ox, b.y + oy));
+  }
+}
+
+typedef struct {
+  uint8_t* data;
+  int16_t min_x, max_x;
+} FrameRow;
+
+static FrameRow s_frame_rows[H];
+static GBitmap* s_frame;
+
+static bool frame_begin(GContext* ctx) {
+  s_frame = graphics_capture_frame_buffer(ctx);
+  if (!s_frame) {
+    return false;
+  }
+  int height = MIN(H, gbitmap_get_bounds(s_frame).size.h);
+  for (int y = 0; y < H; y++) {
+    if (y < height) {
+      GBitmapDataRowInfo info = gbitmap_get_data_row_info(s_frame, y);
+      s_frame_rows[y] = (FrameRow){info.data, info.min_x, info.max_x};
+    } else {
+      s_frame_rows[y] = (FrameRow){NULL, 1, 0};
+    }
+  }
+  return true;
+}
+
+static void frame_end(GContext* ctx) { graphics_release_frame_buffer(ctx, s_frame); }
+
+static inline void frame_plot(int x, int y, uint8_t solid, int glow_index) {
+  if ((unsigned)y >= H) {
+    return;
+  }
+  const FrameRow* row = &s_frame_rows[y];
+  if (x < row->min_x || x > row->max_x) {
+    return;
+  }
+  row->data[x] = glow_index < 0 ? solid : s_glow[(y & 3) * 4 + (x & 3)][glow_index];
+}
+
+static void frame_line(GPoint a, GPoint b, int width, uint8_t solid, int glow_index) {
+  int dx = ABS(b.x - a.x);
+  int dy = -ABS(b.y - a.y);
+  int sx = a.x < b.x ? 1 : -1;
+  int sy = a.y < b.y ? 1 : -1;
+  bool steep = -dy > dx;
+  int half = width / 2;
+  int error = dx + dy;
+  int x = a.x;
+  int y = a.y;
+  while (true) {
+    for (int offset = -half; offset < width - half; offset++) {
+      if (steep) {
+        frame_plot(x + offset, y, solid, glow_index);
+      } else {
+        frame_plot(x, y + offset, solid, glow_index);
+      }
+    }
+    if (x == b.x && y == b.y) {
+      break;
+    }
+    int doubled = 2 * error;
+    if (doubled >= dy) {
+      error += dy;
+      x += sx;
+    }
+    if (doubled <= dx) {
+      error += dx;
+      y += sy;
+    }
+  }
+}
+
+static void frame_square(GPoint center, int radius, uint8_t solid) {
+  for (int y = center.y - radius; y <= center.y + radius; y++) {
+    for (int x = center.x - radius; x <= center.x + radius; x++) {
+      frame_plot(x, y, solid, -1);
+    }
+  }
 }
 
 static void fill_black(GContext* ctx) {
@@ -429,16 +860,21 @@ static void draw_lasers(GContext* ctx) {
   const GPoint origins[] = {GPoint(CX - 75, CY + 90), GPoint(CX + 75, CY + 90), GPoint(CX, CY - 115)};
   const int beams = 5;
   int32_t fan = TRIG_MAX_ANGLE / 28 + (s_pulse * TRIG_MAX_ANGLE / 6000);
-  graphics_context_set_stroke_width(ctx, 1 + (s_pulse >> 6) + (is_drop() ? 2 : 0));
+  int width = 1 + (s_pulse >> 6) + (is_drop() ? 2 : 0);
+  if (!frame_begin(ctx)) {
+    return;
+  }
   for (int o = 0; o < 3; o++) {
     int32_t base = o == 2 ? TRIG_MAX_ANGLE / 4 : TRIG_MAX_ANGLE * 3 / 4;
     int32_t sweep = sin_lookup(s_t * 60 * (o + 1) + o * 9000) * (TRIG_MAX_ANGLE / 7) / TRIG_MAX_RATIO;
     for (int b = 0; b < beams; b++) {
       int32_t angle = base + sweep + (b - beams / 2) * fan;
-      graphics_context_set_stroke_color(ctx, bright_color(o * 85 + b * 14 + s_t));
-      graphics_draw_line(ctx, origins[o], polar(origins[o], angle, 380));
+      frame_line(origins[o], polar(origins[o], angle, 300), width, s_bright[(uint8_t)(o * 85 + b * 14 + s_t)], -1);
     }
-    graphics_context_set_fill_color(ctx, GColorWhite);
+  }
+  frame_end(ctx);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  for (int o = 0; o < 3; o++) {
     graphics_fill_circle(ctx, origins[o], 3 + (s_pulse >> 6));
   }
 }
@@ -517,6 +953,115 @@ static void draw_rings(GContext* ctx) {
   }
 }
 
+static void draw_disco(GContext* ctx) {
+  const GPoint center = GPoint(CX, CY);
+  render_pixels(ctx, disco_row);
+  const int spots = 20;
+  for (int i = 0; i < spots; i++) {
+    int32_t angle = -(int32_t)s_t * 60 + i * TRIG_MAX_ANGLE / spots + (i & 1) * 1000;
+    int distance = 100 + (i * 37) % 28;
+    graphics_context_set_fill_color(ctx, bright_color(i * 13 + s_shift));
+    graphics_fill_circle(ctx, polar(center, angle, distance), 2 + ((i + s_last_beat) & 1) + (s_pulse >> 7));
+  }
+  graphics_context_set_stroke_color(ctx, GColorLightGray);
+  draw_thick_line(ctx, GPoint(CX, 0), GPoint(CX, CY - BALL_RADIUS), 2);
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  for (int k = 0; k < 4; k++) {
+    uint8_t hash = (uint8_t)((s_beat_seed + k * 67) * 157);
+    int32_t angle = hash * (TRIG_MAX_ANGLE / 256);
+    GPoint point = polar(center, angle, 20 + (hash * 7) % 55);
+    int size = 4 + (s_pulse >> 4);
+    graphics_draw_line(ctx, GPoint(point.x - size, point.y), GPoint(point.x + size, point.y));
+    graphics_draw_line(ctx, GPoint(point.x, point.y - size), GPoint(point.x, point.y + size));
+    graphics_fill_circle(ctx, point, 1);
+  }
+}
+
+static void rotate_pair(int32_t* a, int32_t* b, int32_t angle) {
+  int32_t c = cos_lookup(angle);
+  int32_t s = sin_lookup(angle);
+  int32_t rotated_a = (*a * c - *b * s) / TRIG_MAX_RATIO;
+  int32_t rotated_b = (*a * s + *b * c) / TRIG_MAX_RATIO;
+  *a = rotated_a;
+  *b = rotated_b;
+}
+
+static void draw_tesseract(GContext* ctx) {
+  fill_black(ctx);
+  GPoint points[16];
+  int32_t depth[16];
+  int scale = 46 + (s_pulse >> 4) + (is_drop() ? 10 : 0);
+  for (int v = 0; v < 16; v++) {
+    int32_t x = (v & 1) ? 1024 : -1024;
+    int32_t y = (v & 2) ? 1024 : -1024;
+    int32_t z = (v & 4) ? 1024 : -1024;
+    int32_t w = (v & 8) ? 1024 : -1024;
+    rotate_pair(&x, &w, s_t * 70);
+    rotate_pair(&y, &w, s_t * 45);
+    rotate_pair(&z, &w, s_t * 25);
+    rotate_pair(&x, &z, s_t * 33);
+    rotate_pair(&y, &z, s_t * 21);
+    int32_t hyper = (4096 << 10) / (4096 - w);
+    x = x * hyper >> 10;
+    y = y * hyper >> 10;
+    z = z * hyper >> 10;
+    int32_t perspective = (6144 << 10) / (6144 - z);
+    points[v] = GPoint(CX + ((x * perspective >> 10) * scale >> 10), CY + ((y * perspective >> 10) * scale >> 10));
+    depth[v] = w;
+  }
+  if (!frame_begin(ctx)) {
+    return;
+  }
+  for (int pass = 0; pass < 2; pass++) {
+    for (int a = 0; a < 16; a++) {
+      for (int bit = 1; bit < 16; bit <<= 1) {
+        int b = a ^ bit;
+        if (b < a) {
+          continue;
+        }
+        int index = MIN(255, MAX(0, ((depth[a] + depth[b]) / 2 + 2048) >> 4));
+        if (pass == 0) {
+          frame_line(points[a], points[b], 7, 0, 30 + index / 4);
+        } else {
+          frame_line(points[a], points[b], index > 160 ? 3 : 2, s_bright[(uint8_t)(index + s_shift)], -1);
+        }
+      }
+    }
+  }
+  frame_end(ctx);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  for (int v = 0; v < 16; v++) {
+    graphics_fill_circle(ctx, points[v], depth[v] > 0 ? 3 : 2);
+  }
+}
+
+static void draw_spectrum(GContext* ctx) {
+  fill_black(ctx);
+  const GPoint center = GPoint(CX, CY);
+  int inner = 42 + (s_pulse >> 4);
+  const int reach = 78;
+  graphics_context_set_fill_color(ctx, glow_color(60 + s_pulse / 3));
+  graphics_fill_circle(ctx, center, inner - 8);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_context_set_stroke_color(ctx, bright_color(s_shift));
+  graphics_draw_circle(ctx, center, inner - 3);
+  if (!frame_begin(ctx)) {
+    return;
+  }
+  for (int side = -1; side <= 1; side += 2) {
+    for (int i = 0; i < NUM_BARS; i++) {
+      int32_t angle = TRIG_MAX_ANGLE * 3 / 4 + side * (2 * i + 1) * (TRIG_MAX_ANGLE / 2) / (NUM_BARS * 2);
+      int length = s_bars[i] * reach / 255;
+      frame_line(polar(center, angle, inner + 2), polar(center, angle, inner + 2 + length), 4,
+                 s_bright[(uint8_t)(i * 10 + s_shift)], -1);
+      frame_square(polar(center, angle, inner + 7 + s_peaks[i] * reach / 255), 1, GColorWhiteARGB8);
+    }
+  }
+  frame_end(ctx);
+}
+
 static void draw_waves(GContext* ctx) {
   for (int i = 0; i < NUM_WAVES; i++) {
     Wave* wave = &s_waves[i];
@@ -548,6 +1093,7 @@ static void draw_overlay(GContext* ctx) {
 static bool strobe_active(void) { return is_drop() && (s_phase < 24 || (s_phase >= 128 && s_phase < 152)); }
 
 static void canvas_render(GContext* ctx) {
+  graphics_context_set_antialiased(ctx, false);
   if (strobe_active()) {
     graphics_context_set_fill_color(ctx, (s_last_beat & 1) ? GColorWhite : bright_color(s_t));
     graphics_fill_rect(ctx, GRect(0, 0, W, H), 0, GCornerNone);
@@ -577,6 +1123,24 @@ static void canvas_render(GContext* ctx) {
       break;
     case MODE_RINGS:
       draw_rings(ctx);
+      break;
+    case MODE_DISCO:
+      draw_disco(ctx);
+      break;
+    case MODE_INFERNO:
+      render_pixels(ctx, inferno_row);
+      break;
+    case MODE_METABALLS:
+      render_half(ctx, metaball_sampler);
+      break;
+    case MODE_VORONOI:
+      render_half(ctx, voronoi_sampler);
+      break;
+    case MODE_TESSERACT:
+      draw_tesseract(ctx);
+      break;
+    case MODE_SPECTRUM:
+      draw_spectrum(ctx);
       break;
   }
   draw_waves(ctx);
@@ -686,6 +1250,7 @@ static void init(void) {
   load_settings();
   build_tables();
   build_palette();
+  enter_mode();
   for (int i = 0; i < NUM_STARS; i++) {
     respawn_star(&s_stars[i], true);
   }

@@ -2,20 +2,58 @@
 
 Generative rave visualizations for the Pebble Round 2 (`gabbro`, 260x260 round, 64 colors).
 
+![All visualizations](screenshots/all.png)
+
 ## Visualizations
 
-Plasma, Tunnel, Kaleido, Moire, Lasers, Warp and Rings, all driven by a beat clock (128 BPM by default).
+Thirteen visualizations, all driven by a beat clock (128 BPM by default), each rendering at 30 fps on the watch:
 
-## Controls
+| Screenshot                                          | Name      | What it is                                                            |
+| --------------------------------------------------- | --------- | --------------------------------------------------------------------- |
+| <img src="screenshots/plasma.png" width="120">      | Plasma    | Dithered sine plasma                                                  |
+| <img src="screenshots/tunnel.png" width="120">      | Tunnel    | Infinite spiral checker tunnel                                        |
+| <img src="screenshots/disco.png" width="120">       | Disco     | Spinning mirror ball with sparkles, light wedges and reflection spots |
+| <img src="screenshots/kaleido.png" width="120">     | Kaleido   | Eight-fold kaleidoscope                                               |
+| <img src="screenshots/inferno.png" width="120">     | Inferno   | Polar fire simulation bursting outward like a sun corona              |
+| <img src="screenshots/moire.png" width="120">       | Moire     | Interfering zone plates                                               |
+| <img src="screenshots/metaballs.png" width="120">   | Metaballs | Lava lamp blobs with white-hot rims                                   |
+| <img src="screenshots/lasers.png" width="120">      | Lasers    | Sweeping laser fans                                                   |
+| <img src="screenshots/voronoi.png" width="120">     | Voronoi   | Shifting neon crystal cells, one lights up on every beat              |
+| <img src="screenshots/warp.png" width="120">        | Warp      | Hyperspace starfield                                                  |
+| <img src="screenshots/tesseract.png" width="120">   | Tesseract | 4D hypercube rotating through four planes                             |
+| <img src="screenshots/rings.png" width="120">       | Rings     | Beat rings, rotating hexagram and a chasing light                     |
+| <img src="screenshots/spectrum.png" width="120">    | Spectrum  | Radial equalizer with bass kicks and falling peaks                    |
 
-| Input              | Action                                                       |
-| ------------------ | ------------------------------------------------------------ |
-| Up / Down          | Previous / next visualization                                |
-| Select             | Next palette                                                 |
-| Long press Select  | Toggle auto mode (new visualization every 32 beats)          |
-| Tap the screen     | Shockwave, and tap along to the music to set the tempo       |
-| Drag on the screen | Trail of shockwaves                                          |
-| Shake the watch    | Drop: 8 beats of strobe, speed and thicker beams             |
+## How to use it
+
+### Buttons
+
+| Button                         | Press                                    | Hold (half a second)                     |
+| ------------------------------ | ---------------------------------------- | ---------------------------------------- |
+| Up (top right)                 | Previous visualization                   |                                          |
+| Select (middle right)          | Next color palette                       | Turn auto mode on or off                 |
+| Down (bottom right)            | Next visualization                       |                                          |
+| Back (left)                    | Exit the app                             |                                          |
+
+A label in the middle of the screen briefly shows the name of the new visualization, palette or setting.
+
+### Touch screen
+
+- **Tap** anywhere to send a shockwave out from that spot.
+- **Tap along to the music** to sync the visuals to it. After three or more taps in a row, the tempo is set to match your taps and is shown as `BPM`. Every tap also lines the beat up with that moment, so a single tap on a downbeat fixes the timing without changing the tempo.
+- **Drag** your finger to leave a trail of shockwaves.
+
+### Shake
+
+Flick or shake your wrist to trigger a **drop**: 8 beats of strobe, double speed and thicker beams, with a short vibration.
+
+### Auto mode
+
+Auto mode is on by default. It switches to the next visualization every 32 beats and to the next palette every 16 beats. Hold Select to turn it off and stay on the visualization you like. Up, Down and Select still work while auto mode is on.
+
+### Settings
+
+The visualization, palette, tempo and auto mode are saved when you exit and restored the next time you open the app. The backlight stays on while the app is open.
 
 ## Build and run
 
@@ -25,3 +63,5 @@ pebble sdk install latest
 pebble build
 pebble install --emulator gabbro
 ```
+
+To install on a watch, turn on the developer connection in the Pebble phone app and run `pebble install --phone <phone ip>`.
