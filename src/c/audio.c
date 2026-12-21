@@ -8,6 +8,7 @@
 #define HIST 200              // 4 s of onset strength for the tempo
 #define MIN_LAG 15            // 200 BPM
 #define MAX_LAG 50            // 60 BPM
+#define MIN_HALF_LAG 17       // the fastest tempo the half-time fix may double to: 176 BPM
 #define PRIOR_LAG_X10 234     // 128 BPM, the tempo the octave-error prior favours
 #define TEMPO_EVERY 25        // re-estimate twice a second
 #define THRESHOLD_FRAMES 25   // adaptive onset threshold over the last 0.5 s
@@ -169,38 +170,70 @@ static uint16_t estimate_tempo(void) {
   mean /= heard;
   static int32_t x[HIST];  // static: app stacks are small
   int64_t energy = 0;
+  int32_t held = 0;
+  int gap = 0;
   for (int i = 0; i < HIST; i++) {
     uint32_t slot = (s_frames + i) % HIST;  // oldest first
-    x[i] = s_heard[slot] ? s_flux[slot] - mean : 0;
+    // A dropped slot holds the last heard value, for two slots at most. Masking it out instead
+    // fails when the app drops every other frame, as in the emulator: some lags then never pair
+    // two heard slots. Holding longer would smear one sound into a fake rhythm.
+    gap = s_heard[slot] ? 0 : gap + 1;
+    held = s_heard[slot] ? s_flux[slot] - mean : gap <= 2 ? held : 0;
+    x[i] = held;
     energy += (int64_t)x[i] * x[i];
   }
-  if (energy < heard * 64) {
+  if (energy < HIST * 64) {
     return 0;  // no rhythm to speak of
   }
-  energy = energy * HIST / heard;
-  // Autocorrelation over the pairs where both slots were heard, scaled to a full window.
   static int64_t ac[2 * MAX_LAG + 2];
   for (int lag = MIN_LAG - 1; lag <= 2 * MAX_LAG + 1; lag++) {
     int64_t sum = 0;
-    int pairs = 0;
     for (int i = 0; i + lag < HIST; i++) {
-      if (s_heard[(s_frames + i) % HIST] && s_heard[(s_frames + i + lag) % HIST]) {
-        sum += (int64_t)x[i] * x[i + lag];
-        pairs++;
-      }
+      sum += (int64_t)x[i] * x[i + lag];
     }
-    ac[lag] = pairs > HIST / 8 ? sum * HIST / pairs : 0;
+    ac[lag] = sum * HIST / (HIST - lag);  // unbiased
   }
+  static int64_t score[MAX_LAG + 1];
   int best = 0;
-  int64_t best_score = 0;
   for (int lag = MIN_LAG; lag <= MAX_LAG; lag++) {
     int weight = 2 * PRIOR_LAG_X10 - ABS(10 * lag - PRIOR_LAG_X10);
+    if (lag < MIN_HALF_LAG) {
+      weight = weight * 3 / 4;  // above 176 BPM is rare: there, double time of 90 BPM is likelier
+    }
     // Comb: the true beat period also repeats at twice the lag, its offbeat half does not.
-    int64_t score = (ac[lag] + ac[2 * lag] / 2) * weight;
-    if (score > best_score) {
-      best_score = score;
+    score[lag] = (ac[lag] + ac[2 * lag] / 2) * weight;
+    if (score[lag] > 0 && (best == 0 || score[lag] > score[best])) {
       best = lag;
     }
+  }
+  if (best == 0) {
+    return 0;
+  }
+  // Keep the current tempo (or its double or half) while it is still most of the periodicity:
+  // fills and breaks briefly favour 2:3 periods. Compared on the plain autocorrelation, since the
+  // tempo prior would hold on to an old tempo near 128 BPM after a real change.
+  if (s_bpm) {
+    int current = (FRAMES_PER_MIN + s_bpm / 2) / s_bpm;
+    int keep = 0;
+    for (int octave = 0; octave < 3; octave++) {
+      int centre = octave == 0 ? current : octave == 1 ? current * 2 : current / 2;
+      for (int lag = centre - 1; lag <= centre + 1; lag++) {
+        if (lag >= MIN_LAG && lag <= MAX_LAG && (keep == 0 || ac[lag] > ac[keep])) {
+          keep = lag;
+        }
+      }
+    }
+    // Not when the kept lag is three times the new one: a real 2:3 or 3:1 tempo change.
+    if (keep && ac[keep] > 0 && ac[keep] * 10 >= ac[best] * 8 && ABS(keep - 3 * best) > 2) {
+      best = keep;
+    }
+  }
+  // Dance music: through a speaker with little bass, the snare on 2 and 4 makes half time look
+  // strongest. Take the faster octave when it is at least half as periodic, for half times of
+  // 88 BPM or less only, so 90-110 BPM songs with offbeat hats aren't doubled.
+  int half = ac[best / 2] >= ac[(best + 1) / 2] ? best / 2 : (best + 1) / 2;
+  if (best >= 2 * MIN_HALF_LAG && ac[half] * 2 > ac[best] && ac[half] * 5 >= energy) {
+    best = half;
   }
   if (best == 0 || ac[best] * 5 < energy) {
     return 0;  // weak periodicity
@@ -213,6 +246,7 @@ static uint16_t estimate_tempo(void) {
     int64_t delta = (l - r) * 32 / denominator;
     lag_x64 += (int32_t)(delta > 32 ? 32 : delta < -32 ? -32 : delta);
   }
+  lag_x64 = lag_x64 < MIN_LAG * 64 ? MIN_LAG * 64 : lag_x64 > MAX_LAG * 64 ? MAX_LAG * 64 : lag_x64;  // 60..200
   return (uint16_t)((FRAMES_PER_MIN * 64 + lag_x64 / 2) / lag_x64);
 }
 
@@ -234,17 +268,30 @@ static void update_tempo(int estimate) {
   if (estimate == 0) {
     return;
   }
-  estimate = same_octave(estimate, s_bpm);
-  if (s_bpm && near(estimate, s_bpm)) {
-    s_bpm = (uint16_t)((s_bpm * 3 + estimate + 2) / 4);  // follow drift
-    s_agree = 0;
-    return;
+  // Double the current tempo isn't folded back down: it goes through the candidate check below
+  // like any new tempo, so a half-time start can move up, but not on one stray estimate.
+  bool faster = s_bpm && estimate * MIN_HALF_LAG <= FRAMES_PER_MIN && near(estimate, s_bpm * 2);
+  if (!faster) {
+    estimate = same_octave(estimate, s_bpm);
+    if (s_bpm && near(estimate, s_bpm)) {
+      s_bpm = (uint16_t)((s_bpm * 3 + estimate + 2) / 4);  // follow drift
+      // A confirmed tempo wipes a half-built challenger, except double time: half time and double
+      // time alternate while a half-time lock moves up, and either agrees with the beat.
+      if (!(s_candidate && near(s_candidate, s_bpm * 2))) {
+        s_candidate = 0;
+        s_agree = 0;
+      }
+      return;
+    }
   }
   // A new tempo must show up three times in a row (1.5 s) before it replaces the old one.
-  estimate = same_octave(estimate, s_candidate);
-  if (s_candidate && near(estimate, s_candidate)) {
+  // The same beat at another octave still agrees, but the latest estimate's octave is kept, so a
+  // lone first estimate doesn't decide it.
+  if (s_candidate && near(same_octave(estimate, s_candidate), s_candidate)) {
+    s_candidate = (uint16_t)estimate;
     if (++s_agree >= 2) {
       s_bpm = s_candidate;
+      s_candidate = 0;
       s_agree = 0;
     }
   } else {
@@ -398,4 +445,5 @@ const uint8_t* audio_bands(void) { return s_bands; }
 uint8_t audio_level(void) { return s_level; }
 
 uint16_t audio_bpm(void) { return s_bpm; }
+
 

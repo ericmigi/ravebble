@@ -145,10 +145,11 @@ static uint32_t s_auto_since;
 static uint16_t s_bpm = 128;
 static bool s_mic_wanted = true;
 static bool s_mic_live;
-static uint16_t s_audio_bpm;
+static uint16_t s_audio_bpm;   // the tracker's last tempo we applied, so a tapped tempo isn't undone
 static uint8_t s_music = 255;  // how much music the mic hears, 0..255; full when not listening
+static int s_music_x16;        // its one-second average, in 1/16
 static bool s_playing = true;
-static int s_built_music = -1;  // the s_music the palette was last built for  // the tracker's last tempo we applied, so a tapped tempo isn't undone
+static int s_built_music = -1;  // the s_music the palette was last built for
 static uint8_t s_kick;
 
 static time_t s_start_s;
@@ -178,12 +179,18 @@ static uint32_t now_ms(void) {
   uint16_t millis;
   time_ms(&seconds, &millis);
   uint32_t now = (uint32_t)(seconds - s_start_s) * 1000 + millis;
-  // time_ms() can read a second behind for a moment (seen in the emulator, ~once a second): hold the
-  // last time through steps back of under 2 s. Bigger ones are real clock changes and pass.
+  // In the emulator time_ms() reads a whole second behind for part of every second (the
+  // milliseconds wrap before the seconds tick): put that second back, and hold through any other
+  // small step back. Bigger steps are real clock changes and pass.
   static uint32_t s_latest;
   int32_t back = (int32_t)(s_latest - now);
   if (back > 0 && back < 2000) {
-    return s_latest;
+    if (back >= 850 && back <= 1050) {
+      now += 1000;
+    }
+    if ((int32_t)(now - s_latest) < 0) {
+      return s_latest;
+    }
   }
   s_latest = now;
   return now;
@@ -409,7 +416,7 @@ static void update_beat(void) {
     s_pulse = s_sin[(uint8_t)((s_phase - attack) * 128 / (255 - attack) + 64)];
   }
   if (s_mic_live) {
-    s_pulse = MAX(s_kick, s_pulse * audio_level() / 255);
+    s_pulse = s_playing ? MAX(s_kick, s_pulse * audio_level() / 255) : 0;
   }
   // Forward only: a nudge of the beat origin must not replay a beat.
   if (beat > s_last_beat) {
@@ -464,7 +471,7 @@ static void update_spectrum(void) {
     int base = (s_sin[(uint8_t)(i * 37 + motion(5))] + s_sin[(uint8_t)(i * 11 - motion(7))]) >> 2;
     int weight = NUM_BARS - i;
     int target = base * (40 + 2 * weight) / 88 + s_pulse * weight / NUM_BARS * 2 / 3;
-    target = s_mic_live ? audio_bands()[i] : MIN(255, target);
+    target = !s_mic_live ? MIN(255, target) : s_playing ? audio_bands()[i] : 0;
     s_bars[i] = target > s_bars[i] ? target : MAX(target, s_bars[i] - decay);
     s_peaks[i] = s_bars[i] > s_peaks[i] ? s_bars[i] : MAX(s_bars[i], s_peaks[i] - fall);
   }
@@ -1281,12 +1288,14 @@ static void set_tempo(uint16_t bpm) {
 static void set_music(int music) {
   s_music = (uint8_t)music;
   // Hysteresis: starts above 96, stops below 24.
-  if (!s_playing && s_music > 96) {
+  // Hysteresis on the one-second average. Measured on a Pebble Time 2: room sounds average up to
+  // ~170 for a second, music holds 210-254.
+  if (!s_playing && s_music > 150) {
     s_playing = true;
     // Make the start unmistakable: a flash, a shockwave and two beats of drop.
     s_drop_until = s_now + 2 * 60000 / s_bpm;
     spawn_wave(CX, CY);
-  } else if (s_playing && s_music < 24) {
+  } else if (s_playing && s_music < 48) {
     s_playing = false;
   }
   // Rebuilding the palette is costly: only on a big change, and to land exactly on dark or full.
@@ -1306,7 +1315,8 @@ static void mic_gone(void) {
 
 static void mic_data(const int16_t* samples, size_t count, void* context) {
   s_now = now_ms();
-  if (audio_process(samples, count, s_now) && (int32_t)(s_now - s_beat_origin) >= 0) {
+  // Kicks and tempo only count while music plays: room sounds make onsets too.
+  if (audio_process(samples, count, s_now) && s_playing && (int32_t)(s_now - s_beat_origin) >= 0) {
     s_kick = 255;
     // Pull the beat clock a quarter of the way to onsets near a beat; offbeats are left alone.
     // Same phase formula as update_beat(), so the two never drift apart.
@@ -1317,12 +1327,12 @@ static void mic_data(const int16_t* samples, size_t count, void* context) {
       s_beat_origin -= (uint32_t)(256 - phase) * 60000 / s_bpm / 256 / 4;
     }
   }
-  // Music presence: rises within ~100 ms, holds through gaps between notes, fades over ~1.5 s.
-  int level = audio_level();
-  int music = level > s_music ? s_music + (level - s_music) / 4 + 1 : MAX(level, s_music - 3);
-  set_music(music < 0 ? 0 : music > 255 ? 255 : music);
+  // Music presence: the loudness averaged over about a second (time constant 32 frames), so a
+  // door, a voice or a clap doesn't count as music the way a steady song does.
+  s_music_x16 += (audio_level() * 16 - s_music_x16) / 32;
+  set_music(s_music_x16 / 16);
   uint16_t bpm = audio_bpm();
-  if (bpm >= 60 && bpm <= 200 && bpm != s_audio_bpm) {
+  if (s_playing && bpm >= 60 && bpm <= 200 && bpm != s_audio_bpm) {
     s_audio_bpm = bpm;
     update_beat();
     set_tempo(bpm);
@@ -1346,6 +1356,7 @@ static void start_mic(void) {
     audio_reset();
     s_audio_bpm = 0;
     s_playing = false;
+    s_music_x16 = 0;
     set_music(0);
   } else if (result == MicCaptureStartErrPermissionDenied) {
     show_overlay("ALLOW MIC");
