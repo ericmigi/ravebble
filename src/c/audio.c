@@ -2,26 +2,26 @@
 
 #include <string.h>
 
-#define N 256                 // FFT size: 16 ms at 16 kHz, 62.5 Hz per bin
-#define SLOT_MS 20            // onset history has one slot per 20 ms of wall-clock time
+#define N 256       // FFT size: 16 ms at 16 kHz, 62.5 Hz per bin
+#define SLOT_MS 20  // onset history has one slot per 20 ms of wall-clock time
 #define FRAMES_PER_MIN 3000
-#define HIST 200              // 4 s of onset strength for the tempo
-#define MIN_LAG 15            // 200 BPM
-#define MAX_LAG 50            // 60 BPM
-#define MIN_HALF_LAG 17       // the fastest tempo the half-time fix may double to: 176 BPM
-#define PRIOR_LAG_X10 234     // 128 BPM, the tempo the octave-error prior favours
-#define TEMPO_EVERY 25        // re-estimate twice a second
-#define THRESHOLD_FRAMES 25   // adaptive onset threshold over the last 0.5 s
-#define MIN_ONSET_GAP 10      // 200 ms
-#define MAX_STEP_BACK 4       // slots: queued frames and jitter; bigger steps back are real clock changes
-#define BASS_BANDS 6          // below ~400 Hz, weighted double in the flux (kicks)
+#define HIST 200             // 4 s of onset strength for the tempo
+#define MIN_LAG 15           // 200 BPM
+#define MAX_LAG 50           // 60 BPM
+#define MIN_HALF_LAG 17      // the fastest tempo the half-time fix may double to: 176 BPM
+#define PRIOR_LAG_X10 234    // 128 BPM, the tempo the octave-error prior favours
+#define TEMPO_EVERY 25       // re-estimate twice a second
+#define THRESHOLD_FRAMES 25  // adaptive onset threshold over the last 0.5 s
+#define MIN_ONSET_GAP 10     // 200 ms
+#define MAX_STEP_BACK 4      // slots: queued frames and jitter; bigger steps back are real clock changes
+#define BASS_BANDS 6         // below ~400 Hz, weighted double in the flux (kicks)
 // Levels are log2 of power in 1/256 steps: 256 is 3 dB.
-#define RANGE_Q8 2560         // 30 dB shown between silence and full
+#define RANGE_Q8 2560  // 30 dB shown between silence and full
 // Each band's noise floor is tracked by itself (minimum statistics: falls fast, rises slowly), and
 // sound counts once it is this far above it. A fixed floor can't work: on a Pebble Round 2 the mic's
 // self-noise peaks about as high as quiet music in the loudest band.
 #ifndef NOISE_FALL
-#define NOISE_FALL 32         // per frame: follow a quieter level within ~0.6 s
+#define NOISE_FALL 32  // per frame: follow a quieter level within ~0.6 s
 #endif
 // Rise 3 dB a minute while quiet (the room got noisier) and 0.3 dB a minute while there is sound,
 // so even a nonstop mix isn't learned as noise; pauses pull it down fast.
@@ -30,12 +30,12 @@
 // shortcut: margin and level span tuned on one watch; retune if silence still flickers or quiet
 // music doesn't register.
 #ifndef TOTAL_MARGIN_Q8
-#define TOTAL_MARGIN_Q8 256   // 3 dB above the noise floor of the whole spectrum
+#define TOTAL_MARGIN_Q8 256  // 3 dB above the noise floor of the whole spectrum
 #endif
 // Whole-spectrum self-noise of a Pebble Round 2 mic in a quiet room: 3600..5000, tracked floor ~4050.
 #define TOTAL_NOISE_START_Q8 4300
 #ifndef NOISE_MARGIN_Q8
-#define NOISE_MARGIN_Q8 768   // 9 dB above the noise floor
+#define NOISE_MARGIN_Q8 768  // 9 dB above the noise floor
 #endif
 #define LEVEL_RANGE_Q8 768    // full loudness 9 dB above the margin
 #define CEILING_RELEASE_Q8 4  // per frame: 30 dB in ~13 s
@@ -46,14 +46,14 @@ static int16_t s_cos[N / 2], s_sin[N / 2], s_window[N];
 static uint8_t s_edges[AUDIO_BANDS + 1];
 static int32_t s_re[N], s_im[N];
 
-static int32_t s_avg_log[AUDIO_BANDS];  // recent level per band, the onset reference
-static int32_t s_slow_log[AUDIO_BANDS];  // ~320 ms average: steady enough to find the floor in
-static int32_t s_noise[AUDIO_BANDS];    // noise floor per band
+static int32_t s_avg_log[AUDIO_BANDS];      // recent level per band, the onset reference
+static int32_t s_slow_log[AUDIO_BANDS];     // ~320 ms average: steady enough to find the floor in
+static int32_t s_noise[AUDIO_BANDS];        // noise floor per band
 static int32_t s_total_avg, s_total_noise;  // the same for the power of the whole spectrum
 // The level trackers above outlive audio_reset(): the room's noise doesn't change when capture
 // restarts, and relearning it mid-song would take the song for noise.
 static bool s_tracking;
-static uint32_t s_age;     // frames since tracking started
+static uint32_t s_age;   // frames since tracking started
 static bool s_sounding;  // the last frame was above the noise floor
 static int32_t s_ceiling;
 static uint8_t s_bands[AUDIO_BANDS];
@@ -61,7 +61,7 @@ static uint8_t s_level;
 
 static uint16_t s_flux[HIST];
 static bool s_heard[HIST];  // false for slots whose frames were dropped
-static uint32_t s_frames;     // slots filled since reset
+static uint32_t s_frames;   // slots filled since reset
 static uint32_t s_first_slot;
 static uint32_t s_last_onset;
 
@@ -370,8 +370,8 @@ bool audio_process(const int16_t* samples, size_t count, uint32_t now_ms) {
   if (start) {
     s_total_avg = total_log;
     // Never start above the mic's own noise, so starting mid-song still sees the song as sound.
-    s_total_noise = total_log + TOTAL_MARGIN_Q8 < TOTAL_NOISE_START_Q8 ? total_log + TOTAL_MARGIN_Q8
-                                                                       : TOTAL_NOISE_START_Q8;
+    s_total_noise =
+        total_log + TOTAL_MARGIN_Q8 < TOTAL_NOISE_START_Q8 ? total_log + TOTAL_MARGIN_Q8 : TOTAL_NOISE_START_Q8;
   }
   s_total_avg += (total_log - s_total_avg) / 4;
   if (s_total_avg < s_total_noise) {
@@ -445,5 +445,3 @@ const uint8_t* audio_bands(void) { return s_bands; }
 uint8_t audio_level(void) { return s_level; }
 
 uint16_t audio_bpm(void) { return s_bpm; }
-
-

@@ -58,8 +58,8 @@ enum {
   MODE_COUNT
 };
 
-static const char* const MODE_NAMES[MODE_COUNT] = {"PLASMA",    "TUNNEL",    "DISCO",   "KALEIDO", "INFERNO",
-                                                   "MOIRE",     "METABALLS", "LASERS",  "VORONOI", "WARP",
+static const char* const MODE_NAMES[MODE_COUNT] = {"PLASMA",    "TUNNEL",    "DISCO",    "KALEIDO", "INFERNO",
+                                                   "MOIRE",     "METABALLS", "LASERS",   "VORONOI", "WARP",
                                                    "TESSERACT", "RINGS",     "SPECTRUM", "BPM"};
 
 typedef struct {
@@ -1293,7 +1293,7 @@ static void set_music(int music) {
   if (!s_playing && s_music > 150) {
     s_playing = true;
     // Make the start unmistakable: a flash, a shockwave and two beats of drop.
-    s_drop_until = s_now + 2 * 60000 / s_bpm;
+    s_drop_until = MAX(s_drop_until, s_now + 2 * 60000 / s_bpm);
     spawn_wave(CX, CY);
   } else if (s_playing && s_music < 48) {
     s_playing = false;
@@ -1329,7 +1329,8 @@ static void mic_data(const int16_t* samples, size_t count, void* context) {
   }
   // Music presence: the loudness averaged over about a second (time constant 32 frames), so a
   // door, a voice or a clap doesn't count as music the way a steady song does.
-  s_music_x16 += (audio_level() * 16 - s_music_x16) / 32;
+  int music_target = audio_level() * 16;
+  s_music_x16 += (music_target - s_music_x16 + (music_target > s_music_x16 ? 31 : -31)) / 32;
   set_music(s_music_x16 / 16);
   uint16_t bpm = audio_bpm();
   if (s_playing && bpm >= 60 && bpm <= 200 && bpm != s_audio_bpm) {
@@ -1350,7 +1351,8 @@ static void start_mic(void) {
   if (!s_mic_wanted || mic_capture_is_active()) {
     return;
   }
-  MicCaptureStartResult result = mic_capture_start((MicCaptureHandlers){.data = mic_data, .stopped = mic_stopped}, NULL);
+  MicCaptureStartResult result =
+      mic_capture_start((MicCaptureHandlers){.data = mic_data, .stopped = mic_stopped}, NULL);
   s_mic_live = result == MicCaptureStartOk;
   if (s_mic_live) {
     audio_reset();

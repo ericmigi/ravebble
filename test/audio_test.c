@@ -1,10 +1,10 @@
 // Host check of the beat tracker: cc -O2 -Isrc/c test/audio_test.c src/c/audio.c -lm && ./a.out
+#include "audio.h"
+
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-#include "audio.h"
 
 // burst: deliver frames in pairs with one timestamp, as after a slow render. jump_at: the clock
 // leaps ahead an hour at this second.
@@ -40,7 +40,9 @@ static int run_full(double bpm, double amplitude, double seconds, int drop_perce
       if (s_speaker) {
         double bar_since = fmod(t, beat * 2);
         double snare = bar_since > beat && bar_since < beat + 0.08 ? ((rand() % 2001) - 1000) / 1000.0 : 0;
-        hat = t < s_hats_from ? 0 : since < 0.02 ? ((rand() % 2001) - 1000) / 1000.0 * 0.2 : 0;  // weak enough that half time (80) used to win
+        hat = t < s_hats_from ? 0
+              : since < 0.02  ? ((rand() % 2001) - 1000) / 1000.0 * 0.2
+                              : 0;  // weak enough that half time (80) used to win
         kick = snare * exp(-(bar_since - beat) * 30);
       }
       double pad = amplitude > 0 ? 0.1 * s_pad * sin(2 * M_PI * 440 * t) : 0;
